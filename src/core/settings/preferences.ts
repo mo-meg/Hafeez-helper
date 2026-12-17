@@ -67,6 +67,10 @@ export const PreferencesSchema = z.object({
   cueMistakeSound: z.enum(CUE_SOUNDS).refine((v) => v !== 'istiadha'),
   theme: z.enum(['system', 'light', 'dark']),
   fontScale: z.number().min(0.8).max(2.5),
+  /** Quran reader: 'flow' = continuous text, 'mushaf' = the 15-line Madinah mushaf pages. */
+  quranLayout: z.enum(['flow', 'mushaf']),
+  /** Mushaf pages, timed page turning: seconds per page. */
+  pageTurnSec: z.number().int().min(10).max(600),
   /** Hafeez mode: brightness (percent, 0 to 7) of the hidden lower half. 0 = fully invisible. */
   hafeezGhost: z.number().int().min(0).max(7),
   reminder: z.object({ enabled: z.boolean(), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/) }),
@@ -117,6 +121,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   cueMistakeSound: 'knock',
   theme: 'system',
   fontScale: 1.2,
+  quranLayout: 'flow',
+  pageTurnSec: 60,
   hafeezGhost: 7,
   reminder: { enabled: false, time: '07:00' },
   language: 'ar',

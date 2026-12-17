@@ -27,6 +27,14 @@ const PATHS: Record<string, string[]> = {
   eyeHint: ['M2 11s3.6-6.5 10-6.5S22 11 22 11s-3.6 6.5-10 6.5S2 11 2 11z', 'M12 14a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M3 2.5l18 17', 'M14 22h7'],
   flagNext: ['M4 21V4h9l-1.5 3.5L13 11H4', 'M16 8l4 4-4 4'],
   chevronDown: ['M6 9l6 6 6-6'],
+  chevronLeft: ['M15 5l-7 7 7 7'],
+  chevronRight: ['M9 5l7 7-7 7'],
+  /** Open book: two facing mushaf pages. */
+  pages: ['M3 5.5c3-.8 6-.6 9 1 3-1.6 6-1.8 9-1V19c-3-.8-6-.6-9 1-3-1.6-6-1.8-9-1z', 'M12 6.5V20', 'M6 9.5h3', 'M6 12.5h3', 'M15 9.5h3', 'M15 12.5h3'],
+  /** Flowing text lines. */
+  flow: ['M4 6h16', 'M4 10h16', 'M4 14h16', 'M8 18h12'],
+  /** Timed page turning: a page with a clock hand. */
+  pageTurn: ['M6 3h9l4 4v14H6z', 'M15 3v4h4', 'M12.5 10.5v3.5l2.5 1.5'],
   search: ['M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z', 'M20 20l-4-4'],
   pen: ['M4 20l4-1 11-11-3-3L5 16z', 'M14 6l3 3'],
   eraser: ['M8 20h12', 'M4.5 14.5l9-9a2 2 0 0 1 2.8 0l2.2 2.2a2 2 0 0 1 0 2.8L12 17H7.5z', 'M9 10l5 5'],

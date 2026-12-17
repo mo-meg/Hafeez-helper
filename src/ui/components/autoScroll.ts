@@ -73,12 +73,25 @@ export interface PortionInfo {
   readonly end?: number;
   readonly next: { readonly hash: string; readonly label: string } | null;
   readonly prev?: { readonly hash: string; readonly label: string } | null;
+  /** Mushaf pages layout: the text is turned page by page instead of scrolled. */
+  readonly paged?: boolean;
+  /** Mushaf pages: the hash showing a word that is not on screen (null = it is on screen). */
+  readonly locate?: (ayahIndex: number, position: number) => string | null;
+  /** Mushaf pages: the text lines of each page on screen, top to bottom (timed Hafeez reveal). */
+  readonly lines?: () => HTMLElement[][];
 }
 
 interface WakeLockLike { release(): Promise<void> }
 
-/** 'timed': classic auto scroll at a set speed. 'voice': reciting focus mode, the page follows the voice. */
-export type ScrollMode = 'timed' | 'voice';
+/**
+ * 'timed': classic auto scroll at a set speed. 'voice': reciting focus mode, the page follows the
+ * voice. 'pages': mushaf pages layout, the page is turned after a set time (timed page turning).
+ */
+export type ScrollMode = 'timed' | 'voice' | 'pages';
+/** Timed page turning: seconds per page offered by − / +. */
+export const PAGE_SECONDS = [15, 20, 30, 40, 50, 60, 75, 90, 120, 150, 180, 240, 300, 420, 600] as const;
+/** The page turns, then the next one starts timing after this pause (lets the eye find line 1). */
+const PAGE_TURN_PAUSE_MS = 600;
 /** Reciting mode: the current word is kept between these fractions of the viewport height. */
 const FOLLOW_BAND: readonly [number, number] = [0.2, 0.55];
 const FOLLOW_AT = 0.38;
@@ -213,6 +226,14 @@ export class AutoScrollSession {
   private progressChain: Promise<void> = Promise.resolve();
   private progressTally = { improved: 0, resolved: 0 };
   private autoPauseShown = false;
+  /** Timed page turning: seconds per page, time used on the current page(s), and its timers. */
+  pageSec = 60;
+  private pageUsed = 0;
+  private pageFrom = 0;
+  private pageTimer: ReturnType<typeof setTimeout> | null = null;
+  private pageRaf = 0;
+  /** Timed page turning with Hafeez: lines of the pages on screen in reading order; [0, hzShown) shown. */
+  private pageLines: HTMLElement[] = [];
 
   private constructor(app: App, speed: number, mode: ScrollMode = 'timed') {
     this.app = app;
@@ -225,7 +246,19 @@ export class AutoScrollSession {
     this.toggleBtn = h('button', { type: 'button', class: 'icon', 'data-key': 'as-toggle', onclick: () => this.toggle() });
     const btn = (key: string, label: string, ic: string, fn: () => void) =>
       h('button', { type: 'button', class: 'icon', 'data-key': key, 'aria-label': label, title: label, onclick: fn }, icon(ic));
-    this.bar = mode === 'voice'
+    this.bar = mode === 'pages'
+      ? h(
+        'div',
+        { class: 'autoscroll-bar pages', role: 'toolbar', 'aria-label': t('mp.timedBar') },
+        this.toggleBtn,
+        btn('as-back', t('mp.prevPage'), 'chevronRight', () => this.back()),
+        btn('as-slower', t('mp.slower'), 'minus', () => this.setSpeed(this.speed - 1)),
+        mid,
+        btn('as-faster', t('mp.faster'), 'plus', () => this.setSpeed(this.speed + 1)),
+        this.hafeezBtn,
+        btn('as-close', t('auto.close'), 'close', () => this.stop()),
+      )
+      : mode === 'voice'
       ? h(
         'div',
         { class: 'autoscroll-bar voice', role: 'toolbar', 'aria-label': t('voice.bar') },
@@ -294,6 +327,33 @@ export class AutoScrollSession {
     return session;
   }
 
+  /**
+   * Starts timed page turning (mushaf pages layout): focus layout, and the page turns after the
+   * chosen time per page. − / + change the time; Hafeez reveals the lines one by one over that time.
+   */
+  static startPages(app: App, portion: PortionInfo): AutoScrollSession {
+    app.autoScroll?.stop();
+    const session = new AutoScrollSession(app, SPEED_DEFAULT, 'pages');
+    app.autoScroll = session;
+    session.portion = portion;
+    session.pageSec = app.prefs.pageTurnSec;
+    session.speed = session.pageLevel();
+    document.body.classList.add(FOCUS_CLASS);
+    document.body.append(session.bar);
+    document.addEventListener('keydown', session.onKey);
+    session.warming = false;
+    session.render();
+    session.statusTimer = setInterval(() => session.renderStatus(), STATUS_MS);
+    session.toggleBtn.focus({ preventScroll: true });
+    void session.lockScreen();
+    void app.s.store.settings.get<HafeezMode>(HAFEEZ_KEY).then((v) => {
+      if ((v === 'half' || v === 'hint') && !session.stopped && session.hafeez === 'off') session.setHafeez(v, false);
+    }).catch(() => undefined);
+    session.pageStart();
+    app.toast(t('mp.timedHint'));
+    return session;
+  }
+
   /** Starts focus mode from the current scroll position (called from a click handler). */
   static start(app: App, portion: PortionInfo): AutoScrollSession {
     app.autoScroll?.stop();
@@ -348,6 +408,23 @@ export class AutoScrollSession {
   setPortion(p: PortionInfo): void {
     this.portion = p;
     this.endPrompted = false;
+    if (this.mode === 'pages') {
+      // A new page is on screen: its time starts after a short pause.
+      this.pageUsed = 0;
+      this.clearPageTimer();
+      requestAnimationFrame(() => {
+        if (this.stopped) return;
+        this.pageHzBuild();
+        if (!this.paused) {
+          this.resumeTimer = setTimeout(() => {
+            this.resumeTimer = null;
+            if (!this.stopped && !this.paused) this.pageStart();
+          }, PAGE_TURN_PAUSE_MS);
+        }
+        this.render();
+      });
+      return;
+    }
     if (this.mode === 'voice') {
       this.advancing = false;
       // The text was re-rendered: find the new word elements and paint them again.
@@ -375,6 +452,17 @@ export class AutoScrollSession {
     if (this.mode !== 'voice' && mode === 'all') mode = 'half';
     this.hafeez = mode;
     const body = document.body.classList;
+    if (this.mode === 'pages') {
+      body.toggle('hafeez-hide', mode !== 'off');
+      body.toggle('hafeez-hint', mode === 'hint');
+      this.pageHzBuild();
+      this.render();
+      if (announce) {
+        this.app.toast(t(mode === 'off' ? 'auto.hafeezOffToast' : mode === 'half' ? 'mp.hafeezToast' : 'auto.hafeezHintToast'));
+        void this.app.s.store.settings.set(HAFEEZ_KEY, mode).catch(() => undefined);
+      }
+      return;
+    }
     if (this.mode === 'voice') {
       body.toggle('hafeez-all', mode === 'all');
       this.render();
@@ -399,6 +487,13 @@ export class AutoScrollSession {
   /** Swipe navigation inside focus mode: moves to another portion and keeps playing if it was playing. */
   goToPortion(hash: string): void {
     if (this.stopped) return;
+    if (this.mode === 'pages') {
+      // Turning by hand keeps the play state; the new page starts its own time (setPortion).
+      this.clearPageTimer();
+      this.clearResumeTimer();
+      this.app.navigate(hash);
+      return;
+    }
     if (this.mode === 'voice') {
       // Listening carries on; the new portion is painted when it renders.
       this.advancing = true;
@@ -501,6 +596,14 @@ export class AutoScrollSession {
   }
 
   pause(): void {
+    if (this.mode === 'pages') {
+      this.clearResumeTimer();
+      this.pageHold();
+      this.paused = true;
+      void this.releaseLock();
+      this.render();
+      return;
+    }
     this.clearResumeTimer();
     this.clearManualTimer();
     this.commit();
@@ -510,6 +613,14 @@ export class AutoScrollSession {
   }
 
   resume(): void {
+    if (this.mode === 'pages') {
+      this.clearResumeTimer();
+      this.paused = false;
+      void this.lockScreen();
+      this.pageStart();
+      this.render();
+      return;
+    }
     this.clearResumeTimer();
     this.measure();
     if (this.atEnd()) {
@@ -523,6 +634,19 @@ export class AutoScrollSession {
   }
 
   setSpeed(level: number): void {
+    if (this.mode === 'pages') {
+      // Level 1 = longest time per page … highest level = shortest (like "faster" scrolling).
+      const i = Math.min(Math.max(1, Math.round(level)), PAGE_SECONDS.length);
+      this.speed = i;
+      this.pageSec = PAGE_SECONDS[PAGE_SECONDS.length - i] as number;
+      if (!this.paused && this.pageTimer) {
+        this.pageHold();
+        this.pageStart();
+      }
+      this.render();
+      void this.app.act(() => this.app.savePrefs({ ...this.app.prefs, pageTurnSec: this.pageSec })).catch(() => undefined);
+      return;
+    }
     this.speed = clampSpeed(level);
     // A running glide just changes its rate (the ramp reads the new rate on its next frame).
     const g = this.glide;
@@ -536,6 +660,11 @@ export class AutoScrollSession {
 
   /** Jumps back about a third of a screen (the ⏪ button). */
   back(): void {
+    if (this.mode === 'pages') {
+      const prev = this.portion?.prev;
+      if (prev) this.goToPortion(prev.hash);
+      return;
+    }
     const playing = !!this.glide;
     this.commit();
     window.scrollTo(0, Math.max(0, window.scrollY - window.innerHeight / 3));
@@ -552,6 +681,8 @@ export class AutoScrollSession {
     if (this.statusTimer) clearInterval(this.statusTimer);
     this.clearResumeTimer();
     this.clearManualTimer();
+    this.clearPageTimer();
+    this.pageHzClear();
     document.removeEventListener('keydown', this.onKey);
     document.removeEventListener('visibilitychange', this.onVisibility);
     window.removeEventListener('resize', this.onResize);
@@ -800,6 +931,12 @@ export class AutoScrollSession {
     if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
     let handled = true;
     if (this.mode === 'voice' && e.key !== ' ' && e.key !== 'Spacebar' && e.key !== 'Escape') return;
+    if (this.mode === 'pages' && (e.key === '+' || e.key === '=' || e.key === 'ArrowUp' || e.key === '-' || e.key === 'ArrowDown')) {
+      // Up / + = faster turning (shorter time per page).
+      this.setSpeed(this.speed + (e.key === '-' || e.key === 'ArrowDown' ? -1 : 1));
+      e.preventDefault();
+      return;
+    }
     if (e.key === ' ' || e.key === 'Spacebar') {
       if (target?.tagName === 'BUTTON' && this.bar.contains(target)) return; // let the focused button act
       this.toggle();
@@ -817,13 +954,18 @@ export class AutoScrollSession {
     this.toggleBtn.title = label;
     replaceChildren(this.toggleBtn, icon(this.paused ? 'play' : 'pause'));
     this.bar.classList.toggle('paused', this.paused);
-    const hz = this.hafeez === 'off' ? t('auto.hafeezOff') : this.hafeez === 'half' ? t('auto.hafeezHalf') : t('auto.hafeezHint');
+    const hz = this.hafeez === 'off' ? t('auto.hafeezOff') : this.hafeez === 'half' ? t(this.mode === 'pages' ? 'mp.hafeezOn' : 'auto.hafeezHalf') : t('auto.hafeezHint');
     this.hafeezBtn.setAttribute('aria-label', hz);
     this.hafeezBtn.title = hz;
     this.hafeezBtn.setAttribute('aria-pressed', String(this.hafeez !== 'off'));
     this.hafeezBtn.dataset.mode = this.hafeez;
     replaceChildren(this.hafeezBtn, icon(this.hafeez === 'off' ? 'eye' : this.hafeez === 'half' ? 'eyeOff' : 'eyeHint'));
-    for (const [key, disabled] of [['as-slower', this.speed <= SPEED_MIN], ['as-faster', this.speed >= SPEED_MAX]] as const) {
+    const max = this.mode === 'pages' ? PAGE_SECONDS.length : SPEED_MAX;
+    if (this.mode === 'pages') {
+      const prev = this.bar.querySelector<HTMLButtonElement>('[data-key="as-back"]');
+      if (prev) prev.disabled = !this.portion?.prev;
+    }
+    for (const [key, disabled] of [['as-slower', this.speed <= SPEED_MIN], ['as-faster', this.speed >= max]] as const) {
       const b = this.bar.querySelector<HTMLButtonElement>(`[data-key="${key}"]`);
       if (b) b.disabled = disabled;
     }
@@ -856,6 +998,7 @@ export class AutoScrollSession {
 
   private renderStatus(): void {
     if (this.mode === 'voice') return;
+    if (this.mode === 'pages') return this.renderPageStatus();
     this.renderWhere(null);
     const mins = minutesLeft(this.remainingPx(), pxPerSecond(this.speed, this.app.prefs.fontScale));
     const time = tn('auto.minutes', mins);
@@ -943,6 +1086,12 @@ export class AutoScrollSession {
     }
     if (!at || cursor === null || this.advancing) return;
     const p = this.portion;
+    if (p?.paged) {
+      // Mushaf pages: nothing scrolls; when the reciter reaches a word on another page, turn to it.
+      const hash = cur ? null : p.locate?.(at.ayahIndex, at.position) ?? null;
+      if (hash) this.goToPortion(hash);
+      return;
+    }
     if (p?.end !== undefined && p.start !== undefined && (at.ayahIndex > p.end || at.ayahIndex < p.start)) {
       // The reciter carried on past the portion (or is somewhere else): show where they are.
       if (at.ayahIndex === p.end + 1 && p.next) this.goToPortion(p.next.hash);
@@ -1013,6 +1162,116 @@ export class AutoScrollSession {
     } catch {
       /* already released */
     }
+  }
+
+  // ------------------------------------------------------------------ timed page turning
+  /** − / + level for the current seconds per page (the nearest offered value). */
+  private pageLevel(): number {
+    let best = 0;
+    PAGE_SECONDS.forEach((v, i) => { if (Math.abs(v - this.pageSec) < Math.abs((PAGE_SECONDS[best] as number) - this.pageSec)) best = i; });
+    this.pageSec = PAGE_SECONDS[best] as number;
+    return PAGE_SECONDS.length - best;
+  }
+
+  /** Time for everything on screen: two facing pages take twice as long as one. */
+  private pageDuration(): number {
+    const n = Math.max(1, this.portion?.lines?.().length ?? 1);
+    return this.pageSec * 1000 * n;
+  }
+
+  private pageElapsed(): number {
+    return this.pageUsed + (this.pageTimer ? performance.now() - this.pageFrom : 0);
+  }
+
+  /** (Re)starts timing the page(s) on screen from the time already used. */
+  private pageStart(): void {
+    if (this.stopped || this.paused) return;
+    this.clearPageTimer();
+    this.pageFrom = performance.now();
+    const left = Math.max(0, this.pageDuration() - this.pageUsed);
+    this.pageTimer = setTimeout(() => {
+      this.pageUsed = this.pageDuration();
+      this.pageTimer = null;
+      this.pageTurn();
+    }, left);
+    const loop = () => {
+      this.pageHzUpdate();
+      if (this.pageTimer) this.pageRaf = requestAnimationFrame(loop);
+    };
+    cancelAnimationFrame(this.pageRaf);
+    this.pageRaf = requestAnimationFrame(loop);
+    this.renderStatus();
+  }
+
+  /** Stops the clock, keeping the time used on this page. */
+  private pageHold(): void {
+    if (this.pageTimer) this.pageUsed = this.pageElapsed();
+    this.clearPageTimer();
+  }
+
+  private clearPageTimer(): void {
+    if (this.pageTimer) clearTimeout(this.pageTimer);
+    this.pageTimer = null;
+    cancelAnimationFrame(this.pageRaf);
+    this.pageRaf = 0;
+  }
+
+  /** Time is up: turn to the next page, or stop at the end of the Quran. */
+  private pageTurn(): void {
+    if (this.stopped) return;
+    this.pageHzUpdate(true);
+    const next = this.portion?.next;
+    if (!next) {
+      this.paused = true;
+      this.render();
+      this.app.toast(t('auto.lastPortion'));
+      return;
+    }
+    this.goToPortion(next.hash);
+  }
+
+  /** Hafeez on pages: every line of the pages on screen is a ghost until its share of the time. */
+  private pageHzBuild(): void {
+    this.pageHzClear();
+    if (this.stopped || this.mode !== 'pages' || this.hafeez === 'off') return;
+    this.pageLines = (this.portion?.lines?.() ?? []).flat();
+    for (const line of this.pageLines) for (const el of line.querySelectorAll('.w, .pause-mark')) el.classList.add(HIDDEN);
+    this.hzShown = 0;
+    this.pageHzUpdate();
+  }
+
+  /** Reveals lines in step with the clock: line k shows once k/N of the time has passed. */
+  private pageHzUpdate(all = false): void {
+    if (this.hafeez === 'off' || !this.pageLines.length) return;
+    const n = this.pageLines.length;
+    const frac = all ? 1 : Math.min(1, this.pageElapsed() / this.pageDuration());
+    const want = Math.min(n, 1 + Math.floor(frac * n));
+    while (this.hzShown < want) {
+      for (const el of (this.pageLines[this.hzShown] as HTMLElement).querySelectorAll('.w, .pause-mark')) el.classList.remove(HIDDEN);
+      this.hzShown++;
+    }
+  }
+
+  private pageHzClear(): void {
+    for (const line of this.pageLines) for (const el of line.querySelectorAll('.w, .pause-mark')) el.classList.remove(HIDDEN);
+    this.pageLines = [];
+    this.hzShown = 0;
+  }
+
+  private renderPageStatus(): void {
+    const left = Math.max(0, Math.ceil((this.pageDuration() - this.pageElapsed()) / 1000));
+    const clock = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+    const per = t('mp.perPage', { sec: fmtNum(this.pageSec) });
+    replaceChildren(
+      this.status,
+      h('span', { class: 'as-long' }, t('mp.timedStatus', { per, left: clock })),
+      h('span', { class: 'as-short', 'aria-hidden': 'true' }, t('mp.timedStatus', { per: fmtNum(this.pageSec), left: clock })),
+    );
+    this.status.title = t('mp.timedStatusLong', { sec: fmtNum(this.pageSec) });
+    this.status.dataset.seconds = String(this.pageSec);
+    this.status.dataset.left = String(left);
+    const p = this.portion;
+    if (p?.start) this.renderWhere(p.start);
   }
 
   private clearResumeTimer(): void {

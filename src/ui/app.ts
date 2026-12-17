@@ -5,6 +5,7 @@ import { BUILTIN_RECITERS, findReciter, type ReciterSource } from '../core/audio
 import type { QuranDataState } from '../core/data/quranDataService.ts';
 import type { DailyPlan, Mistake, RecallOutcome, ReviewEvent, RevisionSession } from '../core/model.ts';
 import type { DivisionDataset } from '../core/quran/divisions.ts';
+import type { MushafLayout, MushafLayoutDataset } from '../core/quran/mushafLayout.ts';
 import type { QuranTextDataset } from '../core/quran/text.ts';
 import type { AyahRef } from '../core/quran/types.ts';
 import type { AppServices } from '../core/services.ts';
@@ -58,7 +59,7 @@ export interface AppDeps {
   /** Called when the interface language changes (remembered for the sign-in screen). */
   readonly onLanguageChange?: (l: Locale) => void;
   /** Synthetic data for the browser test harness only. */
-  readonly fixture?: { readonly text: QuranTextDataset | null; readonly divisions: DivisionDataset };
+  readonly fixture?: { readonly text: QuranTextDataset | null; readonly divisions: DivisionDataset; readonly layout?: MushafLayoutDataset };
   readonly enableReminders?: boolean;
 }
 
@@ -118,6 +119,9 @@ export class App {
   recentReads: AyahRef[] = [];
   /** Quran auto-scroll focus mode, while it is on. */
   autoScroll: AutoScrollSession | null = null;
+  /** The 15-line Madinah page layout, once loaded (see ensureMushaf). */
+  mushaf: MushafLayout | null = null;
+  mushafState: 'idle' | 'loading' | 'missing' = 'idle';
   private main!: HTMLElement;
   private dock!: HTMLElement;
   private toastRegion!: HTMLElement;
@@ -141,7 +145,7 @@ export class App {
   // ---------------------------------------------------------------- lifecycle
   async start(root: HTMLElement): Promise<void> {
     this.prefs = await this.s.preferences.load();
-    this.quran = this.deps.fixture ? this.s.quran.useFixture(this.deps.fixture.text, this.deps.fixture.divisions) : await this.s.quran.init();
+    this.quran = this.deps.fixture ? this.s.quran.useFixture(this.deps.fixture.text, this.deps.fixture.divisions, this.deps.fixture.layout) : await this.s.quran.init();
     this.readingPosition = (await this.s.store.settings.get<AyahRef>('readingPosition')) ?? null;
     this.recentReads = (await this.s.store.settings.get<AyahRef[]>(RECENT_KEY).catch(() => null)) ?? [];
     await this.reloadData();
@@ -418,6 +422,17 @@ export class App {
     setLocale(this.prefs.language);
     document.documentElement.lang = this.prefs.language;
     document.documentElement.dir = dir(this.prefs.language);
+  }
+
+  /** Loads the mushaf page layout on first use, then re-renders the Quran view. */
+  ensureMushaf(): void {
+    if (this.mushaf || this.mushafState === 'loading') return;
+    this.mushafState = 'loading';
+    void this.s.quran.loadMushafLayout().then((layout) => {
+      this.mushaf = layout;
+      this.mushafState = layout ? 'idle' : 'missing';
+      if (this.route.name === 'quran') this.render(true);
+    });
   }
 
   async setReadingPosition(ref: AyahRef): Promise<void> {

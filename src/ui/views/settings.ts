@@ -82,13 +82,14 @@ function quranDataSection(app: App): HTMLElement {
           btn.disabled = true;
           const ok = await app.act(async () => {
             app.quran = await app.s.quran.recoverData((m) => { status.textContent = progressText(m); });
+            app.mushaf = null; app.mushafState = 'idle';
           }, tr('set.downloaded'));
           btn.disabled = false;
           if (!ok) status.textContent = tr('set.downloadFailed');
           else app.render(true);
         },
       }, tr('set.updateDivisions')),
-      h('button', { type: 'button', class: 'quiet', onclick: async () => { if (await confirmDialog(tr('set.removeDataTitle'), tr('set.removeDataBody'), tr('common.remove'))) { app.quran = await app.s.quran.clearCache(); app.render(true); } } }, tr('set.removeData')),
+      h('button', { type: 'button', class: 'quiet', onclick: async () => { if (await confirmDialog(tr('set.removeDataTitle'), tr('set.removeDataBody'), tr('common.remove'))) { app.quran = await app.s.quran.clearCache(); app.mushaf = null; app.mushafState = 'idle'; app.render(true); } } }, tr('set.removeData')),
     ),
     status,
   );
