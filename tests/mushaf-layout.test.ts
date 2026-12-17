@@ -63,7 +63,8 @@ describe('mushaf page layout', () => {
     // A hand-made layout where ayah 1:7 continues on page 2.
     const pages: SerializedLine[][] = data.pages.map((x) => [...x]);
     pages[0] = [['s', 1], [1, 1], [7, 1]];
-    pages[1] = [[7, 2], ...(data.pages[1] ?? []).filter((l) => typeof l[0] !== 'number' || (l[0] as number) > 7)];
+    // Keep at most 15 lines: the synthetic page 2 is already full.
+    pages[1] = [[7, 2] as SerializedLine, ...(data.pages[1] ?? []).filter((l) => typeof l[0] !== 'number' || (l[0] as number) > 7)].slice(0, 15);
     const split = new MushafLayout({ ...data, pages }, words);
     assert.equal(split.pageOfAyah(7), 1);
     assert.equal(split.pageOfWord(7, 1), 1);
