@@ -583,15 +583,15 @@ async function run() {
     marked.click();
     await waitFor(() => /Already marked/.test($('.toast-region')?.textContent ?? ''), 'already-marked toast');
     check((await store.mistakes.getAll()).length === before, `count unchanged (${(await store.mistakes.getAll()).length} vs ${before})`);
-    // Double tap: every mark on the word is cleared (saved record deleted).
+    // Double tap: the mark turns green (saved record resolved).
     const w2 = await waitFor(() => $$<HTMLButtonElement>('.quran button.w:not(.marked)').find((b) => b.dataset.p !== '1'), 'word to clear');
     w2.click();
     await waitFor(() => w2.classList.contains('marked'), 'tapped word marked');
     check((await store.mistakes.getAll()).length === before + 1, 'single tap saved a mark');
     w2.click();
     w2.click();
-    await waitFor(() => /Marks cleared/.test($('.toast-region')?.textContent ?? ''), 'cleared toast');
-    check(!w2.classList.contains('marked') && (await store.mistakes.getAll()).length === before, 'double tap cleared the mark');
+    await waitFor(() => /Marked as corrected/.test($('.toast-region')?.textContent ?? ''), 'corrected toast');
+    check(w2.classList.contains('resolved') && (await store.mistakes.getAll()).filter((m) => m.status === 'resolved').length >= 1, 'double tap turned the mark green');
     // Ayah numbers do not open the options dialog in focus mode.
     $<HTMLButtonElement>('.quran .ayah-end')?.click();
     await sleep(30);

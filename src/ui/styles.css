@@ -826,3 +826,117 @@ details.fold .fold-body { margin-top: 0.75rem; }
   .plan-days.month .day-portion { display: none; }
   .plan-days.month .day { padding: 0.3rem 0.25rem; align-items: center; }
 }
+
+/* ---------- mushaf pages (15-line Madinah layout) ----------
+   Each page is a size container: every size inside is in cqw (page width), so a page looks the
+   same at any size and the line-fit ratios measured once (--fit) stay valid on resize. */
+.legend-row { align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
+.legend-row .legend { margin: 0; }
+.layout-toggle {
+  display: inline-flex; align-items: center; gap: 0.4rem; min-height: 2.25rem; padding: 0.2rem 0.8rem;
+  border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--accent); font-weight: 600;
+}
+.layout-toggle svg { width: 1.25rem; height: 1.25rem; flex: none; }
+.layout-toggle:hover { background: var(--accent-soft); }
+.mp-reader { --mp-paper: #fbf7ec; --mp-paper-edge: #efe6cf; --mp-ink: #1b1b17; }
+:root[data-theme='dark'] .mp-reader { --mp-paper: #1d2420; --mp-paper-edge: #141a17; --mp-ink: var(--ink); }
+.mp-reader, .mp-article, .mp-stage { min-width: 0; max-width: 100%; }
+.mp-reader { overflow-x: clip; contain: inline-size; width: 100%; }
+.mp-article { margin: 0 auto; }
+.mp-stage { position: relative; display: flex; align-items: center; justify-content: center; }
+.mp-book {
+  display: flex; justify-content: center; align-items: stretch; height: 70vh; min-height: 0;
+  width: 100%; margin-inline: auto; filter: drop-shadow(0 6px 18px rgb(0 0 0 / 0.16));
+}
+.mp-page {
+  height: 100%; aspect-ratio: 0.64; max-width: 100%; min-width: 0; container-type: inline-size;
+  background: var(--mp-paper); color: var(--mp-ink); position: relative;
+}
+.mp-spread .mp-page { max-width: 50%; }
+.mp-single { border-radius: 6px; }
+/* Facing pages meet at the spine: a soft shadow on the inner edge of each page (dir=rtl: the
+   right page comes first and its inner edge is on its left). */
+.mp-right { border-radius: 0 6px 6px 0; background: linear-gradient(to left, var(--mp-paper) 88%, var(--mp-paper-edge)); }
+.mp-left { border-radius: 6px 0 0 6px; background: linear-gradient(to right, var(--mp-paper) 88%, var(--mp-paper-edge)); }
+.mp-sheet { position: absolute; inset: 3.2cqw 4.2cqw 2.4cqw; display: flex; flex-direction: column; }
+.mp-text-block {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: space-between;
+  font-size: calc(5.35cqw * var(--quran-page-scale, 1)); line-height: 1; text-align: initial; text-align-last: auto; word-spacing: normal;
+}
+.mp-opening .mp-text-block { justify-content: center; gap: 2.6cqw; }
+.mp-line { flex: 1 1 0; min-height: 0; display: flex; align-items: center; white-space: nowrap; }
+.mp-text { justify-content: space-between; font-size: calc(1em * var(--fit, 1)); }
+.mp-text.mp-center, .mp-text.mp-short { justify-content: center; gap: 0.3em; }
+.mp-opening .mp-line { flex: 0 0 auto; height: 8.6cqw; }
+.mp-wg { display: inline-flex; align-items: center; border-radius: 4px; flex: none; }
+.mp-page .w { padding: 0 0.02em; line-height: 1.5; color: inherit; }
+.mp-page .w.marked { text-underline-offset: 0.3em; }
+.mp-page .pause-mark { font-size: 1em; color: inherit; }
+.mp-end {
+  font: inherit; color: var(--gilt); background: none; border: 0; padding: 0 0.04em; margin: 0; min-height: 0;
+  line-height: 1.5; cursor: pointer; border-radius: 50%;
+}
+.mp-end:hover { background: color-mix(in srgb, var(--gilt) 12%, transparent); }
+.mp-end.has-mistake { color: var(--mistake); }
+.mp-end.has-mistake.all-resolved { color: var(--sage); }
+.mp-wg.mp-ayah-marked .w { text-decoration: underline 0.1em color-mix(in srgb, var(--mistake) 55%, transparent); text-underline-offset: 0.3em; }
+/* The ayah the reader jumped to: a soft framed highlight, as in the reference mushaf apps. */
+.mp-text { position: relative; }
+.mp-hl {
+  position: absolute; top: 8%; bottom: 8%; z-index: 0; pointer-events: none; border-radius: 0.18em;
+  background: color-mix(in srgb, var(--gilt) 11%, transparent); border: 0.045em solid color-mix(in srgb, var(--gilt) 60%, transparent);
+}
+.mp-wg { position: relative; z-index: 1; }
+body.focus-reading .mp-hl { display: none; }
+.mp-title { justify-content: center; }
+.mp-title-name {
+  display: flex; align-items: center; justify-content: center; width: 100%; height: 82%;
+  border: 0.35cqw double color-mix(in srgb, var(--gilt) 75%, transparent); border-radius: 1.5cqw;
+  background: color-mix(in srgb, var(--gilt) 10%, transparent); font-size: 0.82em; color: var(--mp-ink);
+}
+.mp-basmala { justify-content: center; font-size: 0.95em; }
+.mp-folio { flex: none; text-align: center; font-family: var(--quran-font); font-size: 3.3cqw; color: var(--gilt); line-height: 1.6; padding-top: 0.6cqw; }
+.mp-nav {
+  position: absolute; top: 50%; transform: translateY(-50%); z-index: 2; width: 2.5rem; height: 4.5rem; min-height: 0; padding: 0;
+  display: grid; place-items: center; border-radius: var(--radius-m); border: 0; background: color-mix(in srgb, var(--surface) 70%, transparent);
+  color: var(--accent); opacity: 0; transition: opacity 0.2s;
+}
+.mp-nav svg { width: 1.6rem; height: 1.6rem; }
+.mp-next { left: 0; }
+.mp-prev { right: 0; }
+.mp-stage:hover .mp-nav:not(:disabled), .mp-nav:focus-visible { opacity: 0.9; }
+.mp-nav:disabled { display: none; }
+@media (hover: none) { .mp-nav { display: none; } }
+.mp-bar {
+  display: grid; grid-template-columns: auto 1fr auto 1fr auto; align-items: center; gap: 0.5rem;
+  max-width: 60rem; margin: 0.5rem auto 0; padding: 0.35rem 0.75rem; border-radius: var(--radius-l);
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--gilt) 14%, var(--surface)), color-mix(in srgb, var(--gilt) 24%, var(--surface)));
+  border: 1px solid color-mix(in srgb, var(--gilt) 30%, transparent);
+}
+.mp-info { display: grid; justify-items: center; line-height: 1.3; min-width: 0; text-align: center; }
+.mp-info strong { font-size: 1.05rem; color: var(--gilt); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.mp-info small { font-size: 0.8rem; color: var(--mist); white-space: nowrap; }
+.mp-info .mp-quarter { color: var(--sage); }
+.mp-centre { display: flex; align-items: center; justify-content: center; gap: 0.5rem; }
+.mp-fab {
+  width: 3.25rem; height: 3.25rem; min-height: 0; padding: 0; border-radius: 50%; display: grid; place-items: center;
+  background: color-mix(in srgb, var(--gilt) 18%, var(--surface)); color: var(--gilt); border: 1px solid color-mix(in srgb, var(--gilt) 35%, transparent);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.12);
+}
+.mp-fab:hover:not(:disabled) { background: var(--accent); color: var(--accent-ink); }
+.mp-fab:disabled { opacity: 0.45; }
+.mp-fab svg { width: 1.5rem; height: 1.5rem; }
+.mp-bar-btn { min-height: 2.5rem; border-color: transparent; background: transparent; padding-inline: 0.5rem; }
+@media (max-width: 560px) {
+  .mp-bar { gap: 0.2rem; padding-inline: 0.35rem; }
+  .mp-bar-btn span { display: none; }
+  .mp-info strong { font-size: 0.95rem; }
+  .mp-info small { font-size: 0.72rem; }
+}
+/* Focus modes on pages: the info bar gives way to the focus bar; the book fills the screen. */
+body.focus-reading .mp-bar { display: none; }
+body.focus-reading main:has(.mp-reader) { padding-top: 0.4rem; padding-bottom: 0; }
+body.focus-reading.hafeez-hide main:has(.mp-reader) { padding-bottom: 0; }
+body.focus-reading .mp-nav { display: none; }
+@media print { .mp-bar, .mp-nav { display: none; } }
+body.focus-reading .mp-stage { min-height: calc(100dvh - 5.5rem - env(safe-area-inset-bottom)); }

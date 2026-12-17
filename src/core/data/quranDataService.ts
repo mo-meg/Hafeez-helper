@@ -1,5 +1,6 @@
 import { ANCHOR_ONLY_DATASET, DivisionIndex, type DivisionDataset } from '../quran/divisions.ts';
 import { validateDivisionDataset, type ValidationResult } from '../quran/divisionValidation.ts';
+import { MushafLayout, type MushafLayoutDataset } from '../quran/mushafLayout.ts';
 import { QuranText, type QuranTextDataset } from '../quran/text.ts';
 import { TOTAL_AYAT } from '../quran/surahs.ts';
 import type { KeyValue } from '../storage/store.ts';
@@ -18,6 +19,7 @@ export interface QuranDataState {
 
 const KEY_TEXT = 'text';
 const KEY_DIVISIONS = 'divisions';
+const KEY_LAYOUT = 'mushafLayout';
 
 /** Startup must never hang: a request that has not answered by then counts as unavailable. */
 const FETCH_TIMEOUT_MS = 15_000;
@@ -59,6 +61,8 @@ export class QuranDataService {
   private readonly fetcher: Fetcher;
   private readonly bundledBase: string;
   private current: QuranDataState = anchorState();
+  private layout: { text: QuranText; layout: MushafLayout } | null = null;
+  private layoutFixture: MushafLayoutDataset | null = null;
 
   constructor(deps: { cache: KeyValue; fetcher: Fetcher; bundledBase?: string }) {
     this.cache = deps.cache;
@@ -177,14 +181,49 @@ export class QuranDataService {
   async clearCache(): Promise<QuranDataState> {
     await this.cache.delete(KEY_TEXT);
     await this.cache.delete(KEY_DIVISIONS);
+    await this.cache.delete(KEY_LAYOUT);
+    this.layout = null;
     const bundled = await this.bundledState();
     if (bundled) return bundled;
     this.current = anchorState();
     return this.current;
   }
 
+  /**
+   * The 15-line Madinah page layout for the active text (public/data/mushaf-layout.json), loaded
+   * on first use and kept in local storage for offline use. Null without text, or when the layout
+   * is missing or does not match the text word for word.
+   */
+  async loadMushafLayout(): Promise<MushafLayout | null> {
+    const text = this.current.text;
+    if (!text) return null;
+    if (this.layout?.text === text) return this.layout.layout;
+    const words = (idx: number) => text.ayahAt(idx).tokens.reduce((n, t) => (t.position === null ? n : n + 1), 0);
+    const use = (d: unknown): MushafLayout | null => {
+      try {
+        const layout = new MushafLayout(d as MushafLayoutDataset, words);
+        this.layout = { text, layout };
+        return layout;
+      } catch {
+        return null;
+      }
+    };
+    if (this.layoutFixture) return use(this.layoutFixture);
+    const cached = await this.cache.get<unknown>(KEY_LAYOUT).catch(() => undefined);
+    if (cached && use(cached)) return this.layout?.layout ?? null;
+    try {
+      const d = await this.fetchJson(`${this.bundledBase}/mushaf-layout.json`);
+      const layout = use(d);
+      if (layout) await this.cache.set(KEY_LAYOUT, d).catch(() => undefined);
+      return layout;
+    } catch {
+      return null;
+    }
+  }
+
   /** Used by tests and the browser harness only. Synthetic datasets are flagged in the UI. */
-  useFixture(text: QuranTextDataset | null, divisions: DivisionDataset): QuranDataState {
+  useFixture(text: QuranTextDataset | null, divisions: DivisionDataset, layout?: MushafLayoutDataset): QuranDataState {
+    this.layoutFixture = layout ?? null;
     return this.activate(text, divisions, 'fixture');
   }
 }

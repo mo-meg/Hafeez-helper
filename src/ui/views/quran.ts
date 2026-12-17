@@ -8,6 +8,7 @@ import { DEFAULT_PREFERENCES } from '../../core/settings/preferences.ts';
 import { RECITE_ENABLED, type App } from '../app.ts';
 import { paintWordMark, wordMarkClasses, wordMarkState } from '../components/wordMark.ts';
 import { AutoScrollSession, type PortionInfo } from '../components/autoScroll.ts';
+import { fitLines, mushafBar, mushafReader, sizeBook, wantSpread } from '../components/mushafPages.ts';
 import { openDialog } from '../components/dialog.ts';
 import { icon } from '../components/icons.ts';
 import { openMarkDialog, statusChip } from '../components/markDialog.ts';
@@ -195,12 +196,20 @@ function textBody(app: App, range: ViewRange, maps: ReturnType<typeof mistakeMap
     );
     container.append(h('span', { class: `ayah${idx === current ? ' current' : ''}${ayahMark && isUnresolved(ayahMark.status) ? ' marked-ayah' : ''}`, id: `a-${idx}`, dataset: { idx } }, children));
   }
+  wireClicks(app, container, maps);
+  return container;
+}
+
+/**
+ * Word and ayah-number taps (flowing text and mushaf pages). Normal reading: a word opens the mark
+ * dialog, an ayah number the ayah options. Focus modes: one tap records a mistake, a double tap
+ * turns the word green; ayah numbers are inert.
+ */
+function wireClicks(app: App, container: HTMLElement, maps: ReturnType<typeof mistakeMaps>): void {
   container.addEventListener('click', (e) => {
     const el = (e.target as HTMLElement).closest<HTMLElement>('button');
-    if (!el) return;
+    if (!el || !container.contains(el)) return;
     if (app.autoScroll?.active) {
-      // Focus modes: one tap records a mistake, a double tap clears every mark on the word.
-      // Ayah numbers are inert.
       if (el.classList.contains('w')) focusTap(app, el);
       return;
     }
@@ -215,7 +224,6 @@ function textBody(app: App, range: ViewRange, maps: ReturnType<typeof mistakeMap
       ayahActions(app, fromIndex(idx), maps.byAyah.get(idx) ?? []);
     }
   });
-  return container;
 }
 
 /** Two taps on the same word within this time are a double tap. */
@@ -297,19 +305,22 @@ async function quickMark(app: App, el: HTMLElement): Promise<void> {
   });
 }
 
-/** Double tap: removes every mark on the word (red, yellow or green) and its recitation colour. */
+/**
+ * Double tap: the mistake turns green. A saved mark (red or yellow) is resolved and the tracker's
+ * colour for the word becomes "correct". A word with no saved mark just turns green.
+ */
 async function clearWord(app: App, el: HTMLElement): Promise<void> {
   const idx = Number(el.dataset.a);
   const position = Number(el.dataset.p);
   const ref = fromIndex(idx);
   const where = t('mark.where', { ref: refLabel(ref), n: position });
   await app.act(async () => {
-    app.autoScroll?.correctWord(idx, position, null);
+    app.autoScroll?.correctWord(idx, position, 'correct');
     el.classList.remove('just-marked');
     const existing = await app.s.mistakes.findByKey(ref, position);
-    paintWordMark(el, 'none');
     if (existing) {
-      await app.s.mistakes.deletePermanently(existing.id);
+      await app.s.mistakes.resolve(existing.id);
+      paintWordMark(el, 'resolved');
       await app.reloadData();
     }
     app.toast(t('auto.cleared', { where }));
@@ -494,6 +505,128 @@ function autoScrollButton(app: App, range: ViewRange): HTMLElement {
   );
 }
 
+/** Switches the reader between flowing text and mushaf pages (remembered in the preferences). */
+function layoutToggle(app: App, range: ViewRange, cls = ''): HTMLElement {
+  const toPages = app.prefs.quranLayout !== 'mushaf';
+  const label = toPages ? t('mp.toPages') : t('mp.toFlow');
+  return h('button', {
+    type: 'button', class: `layout-toggle ${cls}`.trim(), 'data-key': 'layout-toggle', 'aria-label': label, title: label,
+    onclick: () => void app.act(async () => {
+      // Keep the reader's place: the ayah at the top of the current page / reading position.
+      const at = toPages
+        ? (app.readingPosition && toIndex(app.readingPosition) >= range.start && toIndex(app.readingPosition) <= range.end ? toIndex(app.readingPosition) : range.start)
+        : (app.mushaf ? app.mushaf.page(currentPage(app, range)).firstIndex || range.start : range.start);
+      await app.savePrefs({ ...app.prefs, quranLayout: toPages ? 'mushaf' : 'flow' });
+      if (toPages) app.navigate(app.mushaf ? `#/quran?page=${app.mushaf.pageOfAyah(at)}&focus=${at}` : `#/quran?surah=${fromIndex(at).surah}&focus=${at}`);
+      else app.navigate(`#/quran?surah=${fromIndex(at).surah}&focus=${at}`);
+    }),
+  }, icon(toPages ? 'pages' : 'flow'), h('span', null, toPages ? t('mp.pagesShort') : t('mp.flowShort')));
+}
+
+/** The mushaf page for the current route: ?page=, else the focused ayah, else the portion start. */
+function currentPage(app: App, range: ViewRange): number {
+  const layout = app.mushaf;
+  if (!layout) return 1;
+  const p = Number(app.route.params.get('page'));
+  if (Number.isInteger(p) && p >= 1 && p <= 604) return p;
+  const focus = Number(app.route.params.get('focus') ?? NaN);
+  if (Number.isInteger(focus) && focus >= range.start && focus <= range.end) return layout.pageOfAyah(focus);
+  return layout.pageOfAyah(range.start);
+}
+
+/** Mushaf pages listeners (installed once): resize, focus-mode layout changes, arrow keys. */
+let mpApp: App | null = null;
+let mpBook: HTMLElement | null = null;
+let mpSpread = false;
+let mpInstalled = false;
+function installMushafListeners(app: App): void {
+  mpApp = app;
+  if (mpInstalled) return;
+  mpInstalled = true;
+  const relayout = () => {
+    const a = mpApp;
+    if (!a || !mpBook?.isConnected || a.route.name !== 'quran') return;
+    if (wantSpread() !== mpSpread) a.render(true);
+    else sizeBook(mpBook);
+  };
+  window.addEventListener('resize', relayout);
+  new MutationObserver(() => requestAnimationFrame(relayout)).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  document.addEventListener('keydown', (e) => {
+    const a = mpApp;
+    if (!a || !mpBook?.isConnected || a.route.name !== 'quran' || document.querySelector('dialog[open]')) return;
+    const target = e.target as HTMLElement | null;
+    if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'PageDown' && e.key !== 'PageUp') return;
+    const info = swipeInfo;
+    // The mushaf is read right to left: the left arrow turns to the next page.
+    const dest = e.key === 'ArrowLeft' || e.key === 'PageDown' ? info?.next : info?.prev;
+    if (!dest) return;
+    e.preventDefault();
+    if (a.autoScroll?.active) a.autoScroll.goToPortion(dest.hash);
+    else a.navigate(dest.hash);
+  });
+}
+
+function mushafView(app: App, range: ViewRange, problem: string | null, maps: ReturnType<typeof mistakeMaps>): Node {
+  const head = [
+    quranBrowser(app, { surah: range.surah, division: range.division, startIndex: range.start, endIndex: range.end, label: portionName(range) }),
+    h('span', { id: 'marked-desc', class: 'sr-only' }, t('quran.markedDesc')),
+    problem && !app.route.params.has('page') ? h('div', { class: 'notice warn', role: 'alert' }, problem) : null,
+  ];
+  const layout = app.mushaf;
+  if (!layout) {
+    app.ensureMushaf();
+    const missing = app.mushafState === 'missing';
+    return h('div', null, head, h('div', { class: `notice ${missing ? 'warn' : 'info'}`, role: missing ? 'alert' : 'status' },
+      h('p', null, missing ? t('mp.missing') : t('mp.loading')),
+      missing ? layoutToggle(app, range) : null));
+  }
+  const page = currentPage(app, range);
+  const focusRaw = Number(app.route.params.get('focus') ?? NaN);
+  const focus = Number.isInteger(focusRaw) ? focusRaw : null;
+  mpSpread = wantSpread();
+  const reader = mushafReader(app, layout, page, maps, focus, mpSpread);
+  wireClicks(app, reader.book, maps);
+  swipeInfo = reader.portion;
+  installSwipe(app);
+  installMushafListeners(app);
+  mpBook = reader.book;
+  app.autoScroll?.setPortion(reader.portion);
+  // The reading position follows the page on screen.
+  const firstIdx = layout.page(reader.pages[0] as number).firstIndex;
+  const here = focus !== null && focus >= firstIdx && focus <= layout.page(reader.pages[reader.pages.length - 1] as number).lastIndex ? focus : firstIdx;
+  if (firstIdx && (!app.readingPosition || toIndex(app.readingPosition) !== here)) void app.setReadingPosition(fromIndex(here));
+  const nav = (dest: PortionInfo['next'], cls: string, label: string, ic: string) => h('button', {
+    type: 'button', class: `mp-nav ${cls}`, 'data-key': cls, 'aria-label': label, title: label, disabled: !dest,
+    onclick: () => { if (dest) app.navigate(dest.hash); },
+  }, icon(ic));
+  const centre = [
+    RECITE_ENABLED ? h('button', {
+      type: 'button', class: 'mp-fab recite-fab', 'data-key': 'recite-start',
+      'aria-label': t('voice.start'), title: t('voice.start'), disabled: !app.deps.quranLabKey,
+      onclick: () => AutoScrollSession.startVoice(app, reader.portion),
+    }, icon('mic')) : null,
+  ];
+  const bar = mushafBar(app, reader, layout, centre, {
+    start: layoutToggle(app, range, 'mp-bar-btn'),
+    end: h('button', {
+      type: 'button', class: 'layout-toggle mp-bar-btn', 'data-key': 'autoscroll-start',
+      'aria-label': t('mp.timedStart'), title: t('mp.timedStart'),
+      onclick: () => AutoScrollSession.startPages(app, reader.portion),
+    }, icon('pageTurn'), h('span', null, t('mp.timedShort'))),
+  });
+  const stage = h('div', { class: 'mp-stage' },
+    nav(reader.portion.next, 'mp-next', t('mp.nextPage'), 'chevronLeft'),
+    reader.book,
+    nav(reader.portion.prev ?? null, 'mp-prev', t('mp.prevPage'), 'chevronRight'));
+  requestAnimationFrame(() => {
+    sizeBook(reader.book);
+    fitLines(reader.book);
+    if (app.freshRoute) window.scrollTo(0, 0);
+  });
+  return h('div', { class: 'mp-reader' }, head, h('article', { class: 'mp-article', 'aria-label': t('quran.textLabel') }, stage), bar);
+}
+
 /** Floating mic button: reciting focus mode, the page follows the voice and colours the words. */
 function reciteButton(app: App, range: ViewRange): HTMLElement {
   return h(
@@ -511,6 +644,7 @@ export function quranView(app: App): Node {
   const { range, problem } = resolveRange(app);
   const maps = mistakeMaps(app.data.mistakes);
   const hasText = !!app.quran.text;
+  if (hasText && app.prefs.quranLayout === 'mushaf') return mushafView(app, range, problem, maps);
   const body = hasText ? textBody(app, range, maps) : refOnlyBody(app, range, maps);
   const mushaf = h('article', { class: 'mushaf', 'aria-label': t('quran.textLabel') }, body);
   swipeInfo = portionInfo(app, range);
@@ -551,7 +685,7 @@ export function quranView(app: App): Node {
     !hasText
       ? h('div', { class: 'notice info' }, h('p', null, t('quran.noText')), h('a', { class: 'btn', href: '#/settings?section=data', 'data-key': 'download-data' }, t('common.downloadQuranData')))
       : null,
-    h('div', { class: 'reader-layout' }, h('div', null, stepLinks(app, range), legend(), mushaf), divisionPanel(app, range)),
+    h('div', { class: 'reader-layout' }, h('div', null, stepLinks(app, range), h('div', { class: 'row spread legend-row' }, legend(), hasText ? layoutToggle(app, range) : null), mushaf), divisionPanel(app, range)),
     hasText ? autoScrollButton(app, range) : null,
     hasText && RECITE_ENABLED ? reciteButton(app, range) : null,
   );

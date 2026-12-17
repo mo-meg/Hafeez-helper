@@ -32,7 +32,7 @@ No account, no tracking, and no AI service required. Your data stays on your dev
   in the whole Quran, follows you word by word on the mushaf page, and flags different, skipped
   or repeated words and long pauses. A short confirmation window lets you correct yourself; words
   not heard clearly are never counted as mistakes. You choose which findings to save as mistakes.
-  Tap a word to mark a mistake, double-tap to clear it. A saved mistake you then recite correctly
+  Tap a word to mark a mistake, double-tap to turn it green (corrected). A saved mistake you then recite correctly
   turns yellow, and green (resolved) once recited correctly on three separate days.
   Speech recognition runs in the browser with Quran Lab's TajweedFormer
   (`@quran-lab/tajweedformer` 4, loaded from Quran Lab; no server to run). It needs a free Quran Lab web key

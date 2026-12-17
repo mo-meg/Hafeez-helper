@@ -11,7 +11,8 @@ import { VERIFIED_HIZB_STARTS, VERIFIED_JUZ_STARTS } from '../../src/core/quran/
 import type { DivisionDataset } from '../../src/core/quran/divisions.ts';
 import { fromIndex, toIndex } from '../../src/core/quran/refs.ts';
 import { SURAHS, TOTAL_AYAT } from '../../src/core/quran/surahs.ts';
-import type { QuranTextDataset } from '../../src/core/quran/text.ts';
+import type { MushafLayoutDataset, SerializedLine } from '../../src/core/quran/mushafLayout.ts';
+import { QuranText, type QuranTextDataset } from '../../src/core/quran/text.ts';
 
 const PLACEHOLDER_OPENING = ['ألف', 'باء', 'تاء', 'ثاء'];
 const WORD = 'كلمة';
@@ -123,5 +124,73 @@ export function syntheticAlQuranCloudResponse(): unknown {
         }),
       })),
     },
+  };
+}
+
+/**
+ * Synthetic mushaf page layout for the synthetic text (NOT the real Madinah layout): the pages
+ * follow syntheticPageStarts(); every page fills at most 15 lines (title and basmala lines
+ * included) with evenly sized lines of words and ayah numbers.
+ */
+export function syntheticMushafLayout(text: QuranTextDataset = syntheticText()): MushafLayoutDataset {
+  const qt = new QuranText(text);
+  const words = (idx: number) => qt.ayahAt(idx).tokens.filter((t) => t.position !== null).length;
+  const starts = syntheticPageStarts();
+  const pages: SerializedLine[][] = [];
+  for (let p = 0; p < 604; p++) {
+    const from = starts[p] as number;
+    const to = (starts[p + 1] ?? TOTAL_AYAT + 1) - 1;
+    type Item = { idx: number; pos: number } | { title: SerializedLine };
+    const items: Item[] = [];
+    for (let idx = from; idx <= to; idx++) {
+      const r = fromIndex(idx);
+      if (r.ayah === 1) {
+        items.push({ title: ['s', r.surah] });
+        if (r.surah !== 1 && r.surah !== 9) items.push({ title: ['b', r.surah] });
+      }
+      for (let pos = 1; pos <= words(idx); pos++) items.push({ idx, pos });
+      items.push({ idx, pos: 0 });
+    }
+    // Exactly 15 lines: title lines, and the text between them shared out over the other lines.
+    const segments: Array<SerializedLine | Array<{ idx: number; pos: number }>> = [];
+    for (const it of items) {
+      if ('title' in it) segments.push(it.title);
+      else {
+        const last = segments[segments.length - 1];
+        if (Array.isArray(last) && typeof last[0] === 'object') (last as Array<{ idx: number; pos: number }>).push(it);
+        else segments.push([it]);
+      }
+    }
+    const texts = segments.filter((x): x is Array<{ idx: number; pos: number }> => Array.isArray(x) && typeof x[0] === 'object');
+    let free = 15 - (segments.length - texts.length);
+    const share = texts.map(() => 1);
+    free -= texts.length;
+    while (free > 0) {
+      // Give the next line to the segment with the most items per line.
+      let best = 0;
+      texts.forEach((t, i) => { if (t.length / ((share[i] as number) + 1) > (texts[best] as unknown[]).length / ((share[best] as number) + 1) && (share[i] as number) < t.length) best = i; });
+      if ((share[best] as number) >= (texts[best] as unknown[]).length) break;
+      share[best] = (share[best] as number) + 1;
+      free--;
+    }
+    const lines: SerializedLine[] = [];
+    let k = 0;
+    for (const seg of segments) {
+      if (!(Array.isArray(seg) && typeof seg[0] === 'object')) { lines.push(seg as SerializedLine); continue; }
+      const t = seg as Array<{ idx: number; pos: number }>;
+      const n = share[k++] as number;
+      for (let j = 0; j < n; j++) {
+        const first = t[Math.floor((j * t.length) / n)] as { idx: number; pos: number };
+        lines.push([first.idx, first.pos]);
+      }
+    }
+    pages.push(lines);
+  }
+  return {
+    schema: 'hafeez-mushaf/1',
+    id: 'synthetic-fixture',
+    label: 'SYNTHETIC FIXTURE (not the real page layout)',
+    source: { name: 'Synthetic test fixture', url: 'tests/fixtures/synthetic.ts', license: 'MIT' },
+    pages,
   };
 }
